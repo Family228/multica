@@ -427,6 +427,7 @@ export function ChatWindow() {
       <ChatQueue
         tasks={queuedTasks}
         wakeups={wakeups}
+        nativeSteer={c.nativeSteer}
         headStatus={pendingTask?.status}
         onSendNow={c.handleSendQueuedTaskNow}
         sendNowDisabled={c.isAgentAccessRevoked}

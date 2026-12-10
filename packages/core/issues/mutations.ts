@@ -45,7 +45,7 @@ import { useRecentContextStore } from "../chat/recent-context-store";
 import { useRecentIssuesStore } from "./stores";
 import { usePendingCommentsStore } from "./stores/pending-comments-store";
 import { useStarPromptStore } from "../star-prompt";
-import type { Attachment, InboxItem, Issue, IssueReaction } from "../types";
+import type { AgentTask, Attachment, InboxItem, Issue, IssueReaction } from "../types";
 import type {
   CreateCommentSubIssueManualRequest,
   CreateIssueRequest,
@@ -1663,7 +1663,21 @@ export function useCancelIssueRun(issueId: string) {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (taskId: string) => api.cancelTask(issueId, taskId),
-    onSuccess: () => client.invalidateQueries({ queryKey: issueKeys.tasks(issueId) }),
+    onSuccess: (task) => {
+      const stopState = task.agents_api_stop;
+      if (stopState === "stopping" || stopState === "unconfirmed") {
+        client.setQueriesData<AgentTask[]>({ queryKey: issueKeys.tasksAll() }, (rows) =>
+          rows?.map((row) =>
+            row.id === task.id && row.status === "running" &&
+            (!row.agents_api_stop || stopState === "unconfirmed")
+              ? { ...row, agents_api_stop: stopState }
+              : row,
+          ),
+        );
+        return;
+      }
+      return client.invalidateQueries({ queryKey: issueKeys.tasks(issueId) });
+    },
   });
 }
 

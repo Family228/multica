@@ -1048,6 +1048,9 @@
     "status_completed": "Terminée",
     "status_failed": "En échec",
     "status_cancelled": "Annulée",
+    "status_stopping": "Arrêt en cours",
+    "status_stop_unconfirmed": "Arrêt non confirmé",
+    "status_stopped": "Arrêtée",
     "attribution": {
       "on_behalf_of": "Au nom de {{name}}",
       "someone": "quelqu'un",

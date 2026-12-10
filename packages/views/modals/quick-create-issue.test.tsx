@@ -538,8 +538,8 @@ describe("AgentCreatePanel", () => {
     expect(mockSetManual.mock.calls.some(([patch]) => "assigneeId" in patch)).toBe(false);
   });
 
-  it("selects Qoder agents without the daemon CLI version gate", () => {
-    mockRuntimesData.list = [{ id: "runtime-1", provider: "qoder_cloud", metadata: {} }];
+  it.each(["qoder_cloud", "agents_api"])("selects %s agents without the daemon CLI version gate", (provider) => {
+    mockRuntimesData.list = [{ id: "runtime-1", provider, metadata: {} }];
     mockQuickCreateStore.lastActorType = "agent";
     mockQuickCreateStore.lastActorId = "agent-1";
     mockSquadsData.list = [{ id: "squad-1", name: "Cloud Squad", leader_id: "agent-1", archived_at: null }];
@@ -550,8 +550,8 @@ describe("AgentCreatePanel", () => {
     expect(pickerRow(/Cloud Squad/)).toBeInTheDocument();
   });
 
-  it("blocks Qoder agents when the prompt references an attachment", () => {
-    mockRuntimesData.list = [{ id: "runtime-1", provider: "qoder_cloud", metadata: {} }];
+  it.each(["qoder_cloud", "agents_api"])("blocks %s quick-create when the prompt references an attachment", (provider) => {
+    mockRuntimesData.list = [{ id: "runtime-1", provider, metadata: {} }];
     mockQuickCreateStore.lastActorType = "agent";
     mockQuickCreateStore.lastActorId = "agent-1";
     const attachmentId = "019ec09d-6222-722b-bdfa-427b105d80be";

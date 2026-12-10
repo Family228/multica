@@ -27,6 +27,7 @@ import type {
   WSEventType,
   WSMessage,
 } from "@multica/core/types";
+import { normalizeTaskMessagePayload } from "@multica/core/api/schemas";
 
 /** Generic handler used internally by the dispatcher map. Each `on<E>()`
  *  call narrows this to `(payload: WSEventPayload<E>, actorId?) => void`
@@ -249,6 +250,9 @@ export class WSClient {
       if (type === "pong") {
         this.onPong();
         return;
+      }
+      if (type === "task:message") {
+        msg.payload = normalizeTaskMessagePayload(msg.payload);
       }
       this.logger.debug("[ws] event", type);
       const set = this.handlers.get(msg.type);

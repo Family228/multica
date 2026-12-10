@@ -41,6 +41,7 @@ export type WSEventType =
   | "task:failed"
   | "task:message"
   | "task:cancelled"
+  | "task:stop_changed"
   | "inbox:new"
   | "inbox:read"
   | "inbox:unread"
@@ -723,6 +724,7 @@ export interface WSEventPayloadMap {
   "task:failed": TaskFailedPayload;
   "task:message": TaskMessagePayload;
   "task:cancelled": TaskCancelledPayload;
+  "task:stop_changed": { task_id: string; issue_id: string };
   "task:progress": unknown;
   "task:usage": TaskUsageUpdatedPayload;
   "inbox:new": InboxNewPayload;

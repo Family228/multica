@@ -12,6 +12,7 @@ func TestReportTaskUsageStoresCreditsSeparatelyFromTokens(t *testing.T) {
 	agentID := dbfx.Agent(t, "credits usage agent", testRuntimeID)
 	creditsTask := dbfx.Task(t, agentID, testutil.Cols{"issue_id": issueID, "runtime_id": testRuntimeID, "status": "running"})
 	tokenTask := dbfx.Task(t, agentID, testutil.Cols{"issue_id": issueID, "runtime_id": testRuntimeID, "status": "running"})
+	zeroTask := dbfx.Task(t, agentID, testutil.Cols{"issue_id": issueID, "runtime_id": testRuntimeID, "status": "running"})
 	report := func(taskID string, entry map[string]any) {
 		t.Helper()
 		req := withURLParam(newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+taskID+"/usage",
@@ -22,6 +23,9 @@ func TestReportTaskUsageStoresCreditsSeparatelyFromTokens(t *testing.T) {
 	// A retried terminal report replaces the figure instead of adding to it.
 	report(creditsTask, map[string]any{"provider": "qoder_cloud", "model": "", "credits_micros": 350000})
 	report(tokenTask, map[string]any{"provider": "anthropic", "model": "claude-opus-5", "input_tokens": 10, "credits_micros": -1})
+	// Agents API reports credits only: no token counters, and a real zero is
+	// distinct from an absent figure.
+	report(zeroTask, map[string]any{"provider": "agents_api", "model": "gpt-5", "credits_micros": 0})
 
 	req := withURLParam(newRequest(http.MethodGet, "/api/issues/"+issueID+"/task-runs", nil), "id", issueID)
 	var runs []AgentTaskResponse
@@ -40,5 +44,9 @@ func TestReportTaskUsageStoresCreditsSeparatelyFromTokens(t *testing.T) {
 	tokens := usage[tokenTask]
 	if len(tokens) != 1 || tokens[0].CreditsMicros != nil {
 		t.Fatalf("token task usage = %+v, want no credits", tokens)
+	}
+	zero := usage[zeroTask]
+	if len(zero) != 1 || zero[0].Provider != "agents_api" || zero[0].InputTokens != 0 || zero[0].OutputTokens != 0 || zero[0].CreditsMicros == nil || *zero[0].CreditsMicros != 0 {
+		t.Fatalf("zero-output usage = %+v, want a stored zero credit with no tokens", zero)
 	}
 }

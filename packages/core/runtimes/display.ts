@@ -31,6 +31,9 @@ export function runtimeDisplayLabel(
   return `${display} (${providerDisplayName(provider)})`;
 }
 
+export const APSARA_AGENTS_API_NAME = "Apsara Agents API";
+export const APSARA_AGENTS_API_VENDOR = "Agent Context";
+
 /**
  * Provider slugs whose human display name isn't just a capitalization of the
  * slug. This MUST mirror the daemon's `runtimeDisplayNameOverrides`
@@ -41,6 +44,7 @@ export function runtimeDisplayLabel(
  * first-letter capitalization of its slug on both sides. Keep in sync with the daemon map.
  */
 const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
+  agents_api: APSARA_AGENTS_API_NAME,
   codearts: "CodeArts",
   dsh: "DeepSeek Harness",
   qoderclicn: "Qoder CN",

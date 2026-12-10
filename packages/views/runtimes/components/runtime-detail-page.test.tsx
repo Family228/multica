@@ -55,6 +55,7 @@ vi.mock("../../navigation", () => ({
 vi.mock("../../common/actor-avatar", () => ({ ActorAvatar: () => null }));
 vi.mock("./provider-logo", () => ({ ProviderLogo: () => null }));
 vi.mock("./qoder-detail-page", () => ({
+  AGENTS_API_RUNTIME_LOCATOR: "agents-api",
   isQoderLocator: () => false,
   QoderDetailPage: () => null,
 }));

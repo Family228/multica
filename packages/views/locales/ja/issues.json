@@ -1010,6 +1010,9 @@
     "status_completed": "完了",
     "status_failed": "失敗",
     "status_cancelled": "キャンセル済み",
+    "status_stopping": "停止中",
+    "status_stop_unconfirmed": "停止未確認",
+    "status_stopped": "停止済み",
     "attribution": {
       "on_behalf_of": "{{name}} の代理として",
       "someone": "あるメンバー",

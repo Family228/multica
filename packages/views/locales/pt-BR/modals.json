@@ -258,12 +258,12 @@
       "sent_label": "Enviado",
       "sent_count": "{{count}} enviados",
       "version_blocked_tooltip": "A CLI do daemon precisa ser ≥ {{min}}",
-      "qoder_attachments_unsupported": "O Qoder Cloud Agents não consegue ler anexos. Remova-os ou escolha outro agente.",
       "toast_sent": "Enviado para o agente — você receberá uma notificação na caixa de entrada quando terminar",
       "error_agent_unavailable_fallback": "O agente está indisponível. Escolha outro agente.",
       "error_daemon_version": "A CLI do daemon deste agente ({{current}}) está abaixo da versão exigida ({{min}}). Atualize o daemon para usar Criar com agente.",
       "error_unknown": "Falha ao enviar. Tente novamente.",
-      "sub_issue_of": "Subtarefa de {{identifier}}"
+      "sub_issue_of": "Subtarefa de {{identifier}}",
+      "managed_attachments_unsupported": "Este agente não consegue ler anexos durante a criação da tarefa. Remova os anexos ou escolha outro agente."
     }
   },
   "mark_duplicate": {

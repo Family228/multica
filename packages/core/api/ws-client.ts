@@ -1,6 +1,7 @@
 import type { WSMessage, WSEventType } from "../types/events";
 import { type Logger, noopLogger } from "../logger";
 import { getRealtimeObserver, runWithSyncCauses } from "./realtime-observer";
+import { normalizeTaskMessagePayload } from "./schemas";
 
 type EventHandler = (payload: unknown, actorId?: string, actorType?: string) => void;
 
@@ -180,6 +181,9 @@ export class WSClient {
       }
       if (frameType === "pong") {
         return;
+      }
+      if (frameType === "task:message") {
+        msg.payload = normalizeTaskMessagePayload(msg.payload);
       }
       this.logger.debug("received", msg.type);
       const observer = getRealtimeObserver();

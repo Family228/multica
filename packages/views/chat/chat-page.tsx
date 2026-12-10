@@ -482,6 +482,7 @@ export function ChatPage() {
       <ChatQueue
         tasks={queuedTasks}
         wakeups={wakeups}
+        nativeSteer={c.nativeSteer}
         headStatus={c.pendingTask?.status}
         onSendNow={c.handleSendQueuedTaskNow}
         sendNowDisabled={c.isAgentAccessRevoked}

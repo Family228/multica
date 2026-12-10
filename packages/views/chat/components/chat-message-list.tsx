@@ -63,6 +63,7 @@ import { buildTimeline } from "../../common/task-transcript";
 import { readCommandInput, traceToolArgSummary } from "../../common/task-transcript/trace-event-presenter";
 import { OnboardingStarterCards } from "./onboarding-starter-cards";
 import { TaskStatusPill } from "./task-status-pill";
+import { TaskToolApprovals } from "../../common/task-transcript/task-tool-approvals";
 import { CHAT_COLUMN, CHAT_GUTTER } from "./chat-column";
 import { FOLLOW_EDGE_THRESHOLD } from "../../common/task-transcript/transcript-follow";
 import { LIVE_END_ROW_ATTR, useStickToBottom } from "./stick-to-bottom";
@@ -219,11 +220,13 @@ function AnimatedStatusPillSlot({
         transition: { duration: reduceMotion ? 0 : UI_MOTION_DURATION.micro, ease: UI_EASE_IN },
       }}
     >
-      <TaskStatusPill
-        pendingTask={pendingTask}
-        taskMessages={taskMessages}
-        availability={availability}
-      />
+      <TaskToolApprovals taskId={pendingTask.task_id ?? ""} messages={taskMessages}>
+        <TaskStatusPill
+          pendingTask={pendingTask}
+          taskMessages={taskMessages}
+          availability={availability}
+        />
+      </TaskToolApprovals>
     </motion.div>
   );
 }
@@ -629,6 +632,7 @@ const MessageBubble = memo(function MessageBubble({
   /** Wakeups this row's turn created. */
   createdWakeups?: ChatWakeup[];
 }) {
+  const { t } = useT("chat");
   // The live row and the persisted assistant row both land here under one key,
   // and both render <AssistantMessage> — same component type, same position —
   // so React reconciles rather than remounts at task completion. The wakeup
@@ -656,6 +660,7 @@ const MessageBubble = memo(function MessageBubble({
   }
 
   if (message.role === "user") {
+    const status = message.steer_status;
     return (
       <div className="flex justify-end">
         <div
@@ -678,6 +683,11 @@ const MessageBubble = memo(function MessageBubble({
             content={message.content}
             className="mt-1.5"
           />
+          {status && (
+            <p role="status" className="mt-1 text-caption text-muted-foreground">
+              {t(($) => $.message_list.steer_receipt[status])}
+            </p>
+          )}
         </div>
       </div>
     );

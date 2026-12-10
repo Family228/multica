@@ -1048,6 +1048,9 @@
     "status_completed": "Completed",
     "status_failed": "Failed",
     "status_cancelled": "Cancelled",
+    "status_stopping": "Stopping",
+    "status_stop_unconfirmed": "Stop unconfirmed",
+    "status_stopped": "Stopped",
     "attribution": {
       "on_behalf_of": "On behalf of {{name}}",
       "someone": "someone",

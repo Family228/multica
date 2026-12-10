@@ -253,13 +253,6 @@ export function useChatController(opts?: { isActive?: boolean }) {
   const appForeground = useAppForeground();
   const { restoreDraftRequest, enqueueLocalRestore, handleRestoreDraftApplied } =
     useChatDraftRestore(activeSessionId, isActive && appForeground);
-  const {
-    cancelChatTask,
-    handleEditQueuedTask,
-    handleRemoveQueuedTask,
-    handleClearQueuedTasks,
-    handleSendQueuedTaskNow,
-  } = useChatTaskActions(activeSessionId, enqueueLocalRestore);
   // Nonce handed to ChatInput to pull focus into the compose box when a new
   // chat starts (new chat, agent switch, project change, conversation
   // starter), so selecting an existing chat or a deep link never steals focus.
@@ -353,6 +346,15 @@ export function useChatController(opts?: { isActive?: boolean }) {
   const sessionAgent = currentSession
     ? agents.find((a) => a.id === currentSession.agent_id) ?? null
     : null;
+  const {
+    nativeSteer,
+    displayPendingTask,
+    cancelChatTask,
+    handleEditQueuedTask,
+    handleRemoveQueuedTask,
+    handleClearQueuedTasks,
+    handleSendQueuedTaskNow,
+  } = useChatTaskActions(activeSessionId, pendingTask, sessionAgent?.runtime_id, enqueueLocalRestore);
   const isAgentArchived = !!sessionAgent?.archived_at;
 
   // Resolve selected agent: open session's agent → stored preference → first
@@ -918,7 +920,8 @@ export function useChatController(opts?: { isActive?: boolean }) {
     availability,
     // messages
     messages,
-    pendingTask,
+    nativeSteer,
+    pendingTask: displayPendingTask,
     pendingTaskLoading,
     pendingTaskId,
     showSkeleton,

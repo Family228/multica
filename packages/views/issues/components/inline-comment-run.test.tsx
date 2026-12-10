@@ -16,7 +16,7 @@ const dispatchReasonCodeMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@multica/core/api", () => ({ api: {
   getIssue: vi.fn(), listTaskMessages: vi.fn(), cancelTask: vi.fn(), rerunIssue: vi.fn(),
-  listTasksByIssue: vi.fn(),
+  listTasksByIssue: vi.fn(), getTaskToolApprovals: vi.fn(), decideTaskToolApproval: vi.fn(),
 }, dispatchReasonCode: dispatchReasonCodeMock }));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "workspace" }));
 vi.mock("@multica/core/workspace/hooks", () => ({ useActorName: () => ({ getActorName: () => "Reviewer" }) }));
@@ -54,6 +54,16 @@ function setup(initialTask: AgentTask, hasReply = false, presentation: "inline" 
 }
 
 describe("InlineCommentRun", () => {
+  it("shows the pending tool before opening the issue execution log", async () => {
+    vi.mocked(api.listTaskMessages).mockResolvedValue([{
+      task_id: id, issue_id: "issue", seq: 1, type: "tool_use", tool: "Bash",
+      input: { command: "pwd" }, call_id: "call", content: "agents-api:approval-request",
+    }]);
+    vi.mocked(api.getTaskToolApprovals).mockResolvedValue({ pending: ["call"], can_decide: true });
+    setup(task());
+    fireEvent.click(await screen.findByRole("button", { name: "Deny once" }));
+    await waitFor(() => expect(api.decideTaskToolApproval).toHaveBeenCalledWith(id, "call", "deny"));
+  });
   it("shows a clipped tool name and its summary when the activity step is focused", async () => {
     const tool = "mcp__company-knowledge-base__search_documents_with_filters";
     vi.mocked(api.listTaskMessages).mockResolvedValue([
@@ -197,6 +207,27 @@ describe("InlineCommentRun", () => {
     expect(screen.queryByTestId("step-body")).not.toBeInTheDocument();
     fireEvent.click(preview.closest("summary")!, { detail: 0 });
     expect(await screen.findByTestId("step-body")).toHaveTextContent("Checking the runtime logs. The reasoning is present.");
+  });
+
+  it("previews the error reason and sequence alongside normal steps, without exposing secrets", async () => {
+    const secret = `ghp_${"x".repeat(36)}`;
+    vi.mocked(api.listTaskMessages).mockResolvedValue([
+      { task_id: id, issue_id: "issue", seq: 1, type: "thinking", content: "Check branch and remotes" },
+      { task_id: id, issue_id: "issue", seq: 2, type: "tool_use", call_id: "call", tool: "exec_command", input: { command: "git status" } },
+      { task_id: id, issue_id: "issue", seq: 3, type: "tool_result", call_id: "call", output: "clean" },
+      { task_id: id, issue_id: "issue", seq: 4, type: "error", content: "" },
+      { task_id: id, issue_id: "issue", seq: 5, type: "error", content: `Model service is overloaded.\nDetail ${secret}` },
+    ]);
+    setup(task());
+    const header = await screen.findByText("Error #5 · Model service is overloaded.");
+    fireEvent.click(screen.getByRole("button", { name: /View activity/ }));
+    const preview = screen.getAllByText(header.textContent!).find((node) => node.closest("summary"))!;
+    expect(screen.getByText("Error #4").closest("summary")).not.toBeNull();
+    expect(screen.getByText("Check branch and remotes").closest("summary")).not.toBeNull();
+    expect(screen.getByText("git status").closest("summary")).not.toBeNull();
+    fireEvent.click(preview.closest("summary")!, { detail: 0 });
+    expect(await screen.findByTestId("step-body")).toHaveTextContent("Detail [REDACTED GITHUB TOKEN]");
+    expect(document.body.innerHTML).not.toContain(secret);
   });
 
   it("redacts thinking before clipping its preview and tooltip", async () => {

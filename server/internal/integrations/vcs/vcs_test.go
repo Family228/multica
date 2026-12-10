@@ -399,6 +399,56 @@ func TestValidateTokenUnauthorized(t *testing.T) {
 	}
 }
 
+// Older GitLab instances can redirect unsupported v4 requests to a login page.
+// The adapter should retry the request against v3.
+func TestValidateTokenFallsBackToV3(t *testing.T) {
+	var hitV4, hitV3 bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v4/user":
+			hitV4 = true
+			http.Redirect(w, r, "/login/preLogin.htm", http.StatusFound)
+		case "/api/v3/user":
+			hitV3 = true
+			_, _ = w.Write([]byte(`{"username":"alice"}`))
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	p, _ := For("gitlab")
+	acct, err := p.ValidateToken(context.Background(), srv.URL, "tok")
+	if err != nil {
+		t.Fatalf("ValidateToken: %v", err)
+	}
+	if !hitV4 || !hitV3 {
+		t.Fatalf("expected v4 then v3 probe, got v4=%v v3=%v", hitV4, hitV3)
+	}
+	if acct.Login != "alice" {
+		t.Errorf("login = %q, want alice", acct.Login)
+	}
+}
+
+// Authentication errors must surface without probing an older API version.
+func TestValidateTokenDoesNotFallBackOnRejection(t *testing.T) {
+	var probes int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probes++
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+
+	p, _ := For("gitlab")
+	_, err := p.ValidateToken(context.Background(), srv.URL, "bad")
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("err = %v, want ErrUnauthorized", err)
+	}
+	if probes != 1 {
+		t.Errorf("probes = %d, want 1 (no fallback on 403)", probes)
+	}
+}
+
 func TestGitlabPullRequestStats(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

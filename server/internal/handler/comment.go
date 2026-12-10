@@ -91,7 +91,8 @@ type CommentResponse struct {
 	// was blocked (no invoke permission, target unavailable, runtime offline) now
 	// reports that here instead of silently dropping the trigger, so the client
 	// can show "comment posted, but N targets were not triggered".
-	TriggerOutcomes []CommentTriggerOutcome `json:"trigger_outcomes,omitempty"`
+	DispatchUnconfirmed bool                    `json:"dispatch_unconfirmed,omitempty"`
+	TriggerOutcomes     []CommentTriggerOutcome `json:"trigger_outcomes,omitempty"`
 	// Supplements lists every running turn this comment steered, one receipt
 	// per run. The single supplement_* fields mirror the first receipt for
 	// clients that predate multi-run steering.
@@ -112,6 +113,7 @@ type CommentTriggerOutcome struct {
 	TargetID   string             `json:"target_id"`
 	Status     DispatchStatus     `json:"status"` // queued | coalesced | deferred | blocked
 	ReasonCode DispatchReasonCode `json:"reason_code"`
+	TaskID     string             `json:"task_id,omitempty"` // The task created or updated by this dispatch, when known.
 }
 
 func commentToResponse(c db.Comment, reactions []ReactionResponse, attachments []AttachmentResponse) CommentResponse {
@@ -1850,6 +1852,7 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	// no_action guards below, and autopilotDelegationAuthority's lineage
 	// verification (MUL-4857).
 	var sourceTaskID pgtype.UUID
+	var squadLeaderReplyTaskID pgtype.UUID
 	if authorType == "agent" {
 		if task, ok := h.taskFromRequestHeader(r); ok {
 			// Defense against resumed-session drift: when an agent posts from
@@ -1864,6 +1867,9 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 			// Assignment-triggered tasks (no TriggerCommentID) are also
 			// unaffected.
 			if task.IssueID.Valid && uuidToString(task.IssueID) == uuidToString(issue.ID) {
+				if task.IsLeaderTask && task.TriggerCommentID.Valid && parentID.Valid {
+					squadLeaderReplyTaskID = task.ID
+				}
 				if task.TriggerCommentID.Valid {
 					if !taskCoversReplyParent(task, parentID) {
 						// Keep this error actionable for agents (MUL-4417 / GH #5266).
@@ -1924,7 +1930,7 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if h.replayIdempotentComment(w, r, idem) {
+	if h.replayIdempotentComment(w, r, idem, issue, squadLeaderReplyTaskID) {
 		return
 	}
 
@@ -2014,7 +2020,7 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, errCommentIdempotencyClaimed) {
 		// A concurrent request with the same key committed first. Its
 		// transaction has finished, so its receipt is readable now.
-		if !h.replayIdempotentComment(w, r, idem) {
+		if !h.replayIdempotentComment(w, r, idem, issue, squadLeaderReplyTaskID) {
 			writeError(w, http.StatusConflict, "a request with this Idempotency-Key is still being processed; retry")
 		}
 		return
@@ -2056,6 +2062,29 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	// request. Surface the per-target outcomes so the client can show partial
 	// success instead of a silent no-op (MUL-4525 §2).
 	resp.TriggerOutcomes = h.triggerTasksForComment(r.Context(), issue, comment, parentComment, authorType, authorID, originatorUserID, suppressAgentIDs, steer)
+	if squadLeaderReplyTaskID.Valid {
+		h.noteSquadReplyDispatchBlocked(r.Context(), issue, comment, resp.TriggerOutcomes)
+	}
+	if idem != nil {
+		outcomes := resp.TriggerOutcomes
+		if outcomes == nil {
+			outcomes = []CommentTriggerOutcome{}
+		}
+		raw, err := json.Marshal(outcomes)
+		if err == nil {
+			_, err = h.Queries.SaveCommentDispatchResult(r.Context(), db.SaveCommentDispatchResultParams{
+				WorkspaceID: issue.WorkspaceID, ActorType: authorType, ActorID: idem.key.ActorID,
+				IdempotencyKey: idem.key.IdempotencyKey, CommentID: comment.ID, TriggerOutcomes: raw,
+			})
+		}
+		if err != nil {
+			slog.Warn("save comment dispatch receipt failed", "comment_id", uuidToString(comment.ID), "error", err)
+			if squadLeaderReplyTaskID.Valid && len(outcomes) > 0 {
+				resp.DispatchUnconfirmed = true
+				h.noteSquadReplyDispatchUnconfirmed(r.Context(), issue, comment)
+			}
+		}
+	}
 	if !steer.empty() {
 		applyCommentSupplements(&resp, h.listCommentSupplements(r.Context(), issue.WorkspaceID, []pgtype.UUID{comment.ID})[uuidToString(comment.ID)])
 	}
@@ -2214,6 +2243,7 @@ type commentEnqueueResult struct {
 	status      DispatchStatus
 	reason      DispatchReasonCode
 	execSquadID string
+	taskID      string
 }
 
 // enqueueCommentAgentTriggers enqueues each resolved trigger (already deduped by
@@ -2224,16 +2254,13 @@ type commentEnqueueResult struct {
 // was handled, no duplicate task); only a real enqueue failure is blocked.
 func (h *Handler) enqueueCommentAgentTriggers(ctx context.Context, issue db.Issue, triggerCommentID pgtype.UUID, triggers []commentAgentTrigger) map[string]commentEnqueueResult {
 	results := make(map[string]commentEnqueueResult, len(triggers))
-	record := func(trigger commentAgentTrigger, status DispatchStatus, reason DispatchReasonCode) {
+	for _, trigger := range triggers {
+		status, reason, taskID := h.resolveCommentTriggerEnqueue(ctx, issue, trigger, triggerCommentID)
 		execSquadID := ""
 		if trigger.Squad != nil {
 			execSquadID = uuidToString(trigger.Squad.ID)
 		}
-		results[uuidToString(trigger.Agent.ID)] = commentEnqueueResult{status: status, reason: reason, execSquadID: execSquadID}
-	}
-	for _, trigger := range triggers {
-		status, reason := h.resolveCommentTriggerEnqueue(ctx, issue, trigger, triggerCommentID)
-		record(trigger, status, reason)
+		results[uuidToString(trigger.Agent.ID)] = commentEnqueueResult{status: status, reason: reason, execSquadID: execSquadID, taskID: uuidToString(taskID)}
 	}
 	return results
 }
@@ -2274,7 +2301,7 @@ func (h *Handler) enqueueCommentAgentTriggers(ctx context.Context, issue db.Issu
 // A duplicate that cannot yet be resolved re-loops (bounded by maxAttempts); on
 // genuine non-convergence it returns a truthful internal_error, never a fabricated
 // deferred that would silently drop the comment.
-func (h *Handler) resolveCommentTriggerEnqueue(ctx context.Context, issue db.Issue, trigger commentAgentTrigger, triggerCommentID pgtype.UUID) (DispatchStatus, DispatchReasonCode) {
+func (h *Handler) resolveCommentTriggerEnqueue(ctx context.Context, issue db.Issue, trigger commentAgentTrigger, triggerCommentID pgtype.UUID) (DispatchStatus, DispatchReasonCode, pgtype.UUID) {
 	pending := trigger.AlreadyPending
 	lostRace := false
 	// Resolve the reviewed HEAD lazily and at most once — the common
@@ -2309,10 +2336,9 @@ func (h *Handler) resolveCommentTriggerEnqueue(ctx context.Context, issue db.Iss
 			// (TEN-356) — the merge misses and this falls through. The merge
 			// reports HOW it resolved: coalesced on success; blocked on a
 			// fail-closed / failed merge — never mislabeled as success (MUL-4525 §2).
-			if status, reason, terminal := commentMergeTerminalOutcome(
-				h.mergeCommentIntoPendingTask(ctx, issue, trigger, triggerCommentID, getHeadSha()),
-			); terminal {
-				return status, reason
+			merge, taskID := h.mergeCommentIntoPendingTask(ctx, issue, trigger, triggerCommentID, getHeadSha())
+			if status, reason, terminal := commentMergeTerminalOutcome(merge); terminal {
+				return status, reason, taskID
 			}
 			// No same-head QUEUED row to fold into (merge missed). The two paths
 			// resolve differently.
@@ -2323,7 +2349,7 @@ func (h *Handler) resolveCommentTriggerEnqueue(ctx context.Context, issue db.Iss
 				// the active task, or enqueue fresh if it has since finished.
 				active, activeErr := h.hasActiveTaskForIssueAndAgent(ctx, issue.ID, trigger.Agent.ID, triggerCommentID)
 				if status, reason, enqueueFresh := decidePostMergeMiss(active, activeErr); !enqueueFresh {
-					return status, reason
+					return status, reason, pgtype.UUID{}
 				}
 				// enqueueFresh → fall through to the enqueue below.
 			} else {
@@ -2340,10 +2366,10 @@ func (h *Handler) resolveCommentTriggerEnqueue(ctx context.Context, issue db.Iss
 				if err != nil {
 					slog.Warn("register planned comment failed",
 						"issue_id", uuidToString(issue.ID), "agent_id", uuidToString(trigger.Agent.ID), "error", err)
-					return DispatchBlocked, ReasonInternalError
+					return DispatchBlocked, ReasonInternalError, pgtype.UUID{}
 				}
 				if registered {
-					return DispatchDeferred, ReasonDeferred
+					return DispatchDeferred, ReasonDeferred, pgtype.UUID{}
 				}
 				// (d) No same-head QUEUED task to fold (merge missed) and no
 				// same-head CLAIM-RECEIPT task to register on. Do NOT try to defer
@@ -2363,7 +2389,8 @@ func (h *Handler) resolveCommentTriggerEnqueue(ctx context.Context, issue db.Iss
 				// no-blocker case; we simply never PROMISE it.)
 			}
 		}
-		if err := h.enqueueSingleCommentTrigger(ctx, issue, triggerCommentID, trigger); err != nil {
+		taskID, err := h.enqueueSingleCommentTrigger(ctx, issue, triggerCommentID, trigger)
+		if err != nil {
 			// Lost the enqueue race: a sibling task for this (issue, agent) now
 			// exists. Re-resolve as pending so the next attempt folds this
 			// comment into that sibling (queued) or durably registers it
@@ -2373,9 +2400,9 @@ func (h *Handler) resolveCommentTriggerEnqueue(ctx context.Context, issue db.Iss
 				lostRace = true
 				continue
 			}
-			return DispatchBlocked, commentEnqueueFailureReason(err)
+			return DispatchBlocked, commentEnqueueFailureReason(err), pgtype.UUID{}
 		}
-		return DispatchQueued, ReasonQueued
+		return DispatchQueued, ReasonQueued, taskID
 	}
 	// Non-convergence after the bounded retries (only reachable under sustained
 	// concurrent churn where a sibling keeps flipping state under us): surface a
@@ -2384,7 +2411,7 @@ func (h *Handler) resolveCommentTriggerEnqueue(ctx context.Context, issue db.Iss
 	// round 3). The comment row persists; a later trigger/edit can still cover it.
 	slog.Warn("comment trigger enqueue did not converge; reporting non-success",
 		"issue_id", uuidToString(issue.ID), "agent_id", uuidToString(trigger.Agent.ID))
-	return DispatchBlocked, ReasonInternalError
+	return DispatchBlocked, ReasonInternalError, pgtype.UUID{}
 }
 
 // commentTriggerOutcomes maps each explicit mention target to its final outcome
@@ -2414,7 +2441,7 @@ func commentTriggerOutcomes(targets []commentMentionTarget, enqueued map[string]
 			if t.TargetType == "squad" && res.execSquadID != "" && res.execSquadID != t.TargetID && status == DispatchQueued {
 				status, reason = DispatchCoalesced, ReasonCoalesced
 			}
-			outcomes = append(outcomes, CommentTriggerOutcome{TargetType: t.TargetType, TargetID: t.TargetID, Status: status, ReasonCode: reason})
+			outcomes = append(outcomes, CommentTriggerOutcome{TargetType: t.TargetType, TargetID: t.TargetID, Status: status, ReasonCode: reason, TaskID: res.taskID})
 			continue
 		}
 		outcomes = append(outcomes, CommentTriggerOutcome{TargetType: t.TargetType, TargetID: t.TargetID, Status: t.Status, ReasonCode: t.ReasonCode})
@@ -2561,7 +2588,7 @@ func commentMergeTerminalOutcome(result commentMergeResult) (status DispatchStat
 // refreshed — so a different member's comment safely folds into a task another
 // member created, the coalescing run carrying the latest instruction's
 // originator and matching connected-app overlay.
-func (h *Handler) mergeCommentIntoPendingTask(ctx context.Context, issue db.Issue, trigger commentAgentTrigger, newTriggerCommentID pgtype.UUID, headSha pgtype.Text) commentMergeResult {
+func (h *Handler) mergeCommentIntoPendingTask(ctx context.Context, issue db.Issue, trigger commentAgentTrigger, newTriggerCommentID pgtype.UUID, headSha pgtype.Text) (commentMergeResult, pgtype.UUID) {
 	// Re-attribute the coalescing run to the new comment's human atomically: the
 	// whole attribution snapshot moves, not just the person columns (MUL-4302). An
 	// issue-assignee reaction is comment_source; a mention / thread-parent /
@@ -2580,9 +2607,9 @@ func (h *Handler) mergeCommentIntoPendingTask(ctx context.Context, issue db.Issu
 			"new_trigger_comment_id", uuidToString(newTriggerCommentID),
 			"error", err)
 		if errors.Is(err, service.ErrAttributionFailClosed) {
-			return commentMergeAttributionBlocked
+			return commentMergeAttributionBlocked, pgtype.UUID{}
 		}
-		return commentMergeError
+		return commentMergeError, pgtype.UUID{}
 	}
 	overlay, connectedApps, err := h.TaskService.BuildRuntimeMCPOverlayForMerge(ctx, attr.UserID, trigger.Agent)
 	if err != nil {
@@ -2593,7 +2620,7 @@ func (h *Handler) mergeCommentIntoPendingTask(ctx context.Context, issue db.Issu
 			"issue_id", uuidToString(issue.ID),
 			"agent_id", uuidToString(trigger.Agent.ID),
 			"error", err)
-		return commentMergeError
+		return commentMergeError, pgtype.UUID{}
 	}
 	var leaderSquadID pgtype.UUID
 	if trigger.Squad != nil {
@@ -2621,7 +2648,7 @@ func (h *Handler) mergeCommentIntoPendingTask(ctx context.Context, issue db.Issu
 			// No pre-claim (queued/deferred) task to merge into. The caller
 			// defers to completion reconcile when an active task exists, or
 			// enqueues fresh when none does.
-			return commentMergeNoPendingTask
+			return commentMergeNoPendingTask, pgtype.UUID{}
 		}
 		// Unknown error: the pending task most likely still exists, so do NOT
 		// risk enqueuing a duplicate — but the merge did not happen, so this is
@@ -2630,7 +2657,7 @@ func (h *Handler) mergeCommentIntoPendingTask(ctx context.Context, issue db.Issu
 			"issue_id", uuidToString(issue.ID),
 			"agent_id", uuidToString(trigger.Agent.ID),
 			"error", err)
-		return commentMergeError
+		return commentMergeError, pgtype.UUID{}
 	}
 	slog.Info("merged comment into pending task",
 		"task_id", uuidToString(row.ID),
@@ -2644,7 +2671,7 @@ func (h *Handler) mergeCommentIntoPendingTask(ctx context.Context, issue db.Issu
 	// The run's status is unchanged, so no lifecycle event tells clients that it
 	// now answers this comment.
 	h.TaskService.BroadcastTaskCoalesced(ctx, row)
-	return commentMergeSucceeded
+	return commentMergeSucceeded, row.ID
 }
 
 // registerPlannedCommentForActiveTask durably folds an accepted comment into the
@@ -2723,10 +2750,10 @@ func (h *Handler) propagateUncoveredCommentObligation(ctx context.Context, issue
 		} else if registered {
 			return true
 		}
-		if h.mergeCommentIntoPendingTask(ctx, issue, trigger, commentID, headSha) == commentMergeSucceeded {
+		if result, _ := h.mergeCommentIntoPendingTask(ctx, issue, trigger, commentID, headSha); result == commentMergeSucceeded {
 			return true
 		}
-		err = h.enqueueSingleCommentTrigger(ctx, issue, commentID, trigger)
+		_, err = h.enqueueSingleCommentTrigger(ctx, issue, commentID, trigger)
 		if err == nil {
 			return true
 		}
@@ -2756,73 +2783,37 @@ func logCommentEnqueueFailure(msg string, err error, attrs ...any) {
 // enqueueSingleCommentTrigger creates a fresh task for one computed trigger.
 // Split out of enqueueCommentAgentTriggers so the merge-not-drop path
 // (MUL-4195) can fall back to it when a pending task vanished mid-flight.
-// enqueueSingleCommentTrigger enqueues one resolved trigger and returns the
-// enqueue error (nil on success) so the caller can surface a
-// trigger_outcome (MUL-4525 §2).
-func (h *Handler) enqueueSingleCommentTrigger(ctx context.Context, issue db.Issue, triggerCommentID pgtype.UUID, trigger commentAgentTrigger) error {
+// enqueueSingleCommentTrigger returns the new task ID for the dispatch receipt.
+func (h *Handler) enqueueSingleCommentTrigger(ctx context.Context, issue db.Issue, triggerCommentID pgtype.UUID, trigger commentAgentTrigger) (pgtype.UUID, error) {
+	var task db.AgentTaskQueue
+	var err error
 	switch trigger.Source {
 	case commentTriggerSourceIssueAssignee:
 		if trigger.Squad != nil {
-			if _, err := h.TaskService.EnqueueTaskForSquadLeader(ctx, issue, trigger.Agent.ID, trigger.Squad.ID, triggerCommentID, service.OriginDerived); err != nil {
-				logCommentEnqueueFailure("enqueue squad leader task failed", err,
-					"issue_id", uuidToString(issue.ID),
-					"squad_id", uuidToString(trigger.Squad.ID),
-					"leader_id", uuidToString(trigger.Agent.ID))
-				return err
-			}
-			return nil
-		}
-		if _, err := h.TaskService.EnqueueTaskForIssue(ctx, issue, triggerCommentID); err != nil {
-			// EnqueueTaskForIssue now returns ErrDuplicatePendingTask on the
-			// benign duplicate-pending-task race, so use the shared helper that
-			// downgrades that case to debug — matching the squad-leader and
-			// mention cases and letting resolveCommentTriggerEnqueue coalesce
-			// instead of surfacing a warning (#5914).
-			logCommentEnqueueFailure("enqueue agent task on comment failed", err,
-				"issue_id", uuidToString(issue.ID))
-			return err
+			task, err = h.TaskService.EnqueueTaskForSquadLeader(ctx, issue, trigger.Agent.ID, trigger.Squad.ID, triggerCommentID, service.OriginDerived)
+		} else {
+			task, err = h.TaskService.EnqueueTaskForIssue(ctx, issue, triggerCommentID)
 		}
 	case commentTriggerSourceMentionSquadLeader:
-		if _, err := h.TaskService.EnqueueTaskForSquadLeader(ctx, issue, trigger.Agent.ID, trigger.Squad.ID, triggerCommentID, service.OriginNamed); err != nil {
-			logCommentEnqueueFailure("enqueue squad leader mention task failed", err,
-				"issue_id", uuidToString(issue.ID),
-				"agent_id", uuidToString(trigger.Agent.ID))
-			return err
-		}
+		task, err = h.TaskService.EnqueueTaskForSquadLeader(ctx, issue, trigger.Agent.ID, trigger.Squad.ID, triggerCommentID, service.OriginNamed)
 	case commentTriggerSourceMentionAgent:
-		var err error
 		if trigger.Squad != nil {
-			_, err = h.TaskService.EnqueueTaskForSquadLeader(ctx, issue, trigger.Agent.ID, trigger.Squad.ID, triggerCommentID, service.OriginNamed)
+			task, err = h.TaskService.EnqueueTaskForSquadLeader(ctx, issue, trigger.Agent.ID, trigger.Squad.ID, triggerCommentID, service.OriginNamed)
 		} else {
-			_, err = h.TaskService.EnqueueTaskForMention(ctx, issue, trigger.Agent.ID, triggerCommentID, service.OriginNamed)
-		}
-		if err != nil {
-			logCommentEnqueueFailure("enqueue mention agent task failed", err,
-				"issue_id", uuidToString(issue.ID),
-				"agent_id", uuidToString(trigger.Agent.ID))
-			return err
+			task, err = h.TaskService.EnqueueTaskForMention(ctx, issue, trigger.Agent.ID, triggerCommentID, service.OriginNamed)
 		}
 	case commentTriggerSourceThreadParent, commentTriggerSourceConversation:
-		var err error
-		// Squad is set on these two sources only when the routing already
-		// proved a leader role to continue: the thread root's prior task for
-		// the conversation path, the replied-to comment's own authoring task
-		// for the thread-parent path. Gating on the source as well would keep
-		// the thread-parent path demoted for no reason (MUL-7006).
 		if trigger.Squad != nil {
-			_, err = h.TaskService.EnqueueTaskForSquadLeader(ctx, issue, trigger.Agent.ID, trigger.Squad.ID, triggerCommentID, service.OriginNamed)
+			task, err = h.TaskService.EnqueueTaskForSquadLeader(ctx, issue, trigger.Agent.ID, trigger.Squad.ID, triggerCommentID, service.OriginNamed)
 		} else {
-			_, err = h.TaskService.EnqueueTaskForThreadParent(ctx, issue, trigger.Agent.ID, triggerCommentID)
-		}
-		if err != nil {
-			logCommentEnqueueFailure("enqueue routed comment agent task failed", err,
-				"issue_id", uuidToString(issue.ID),
-				"agent_id", uuidToString(trigger.Agent.ID),
-				"source", trigger.Source)
-			return err
+			task, err = h.TaskService.EnqueueTaskForThreadParent(ctx, issue, trigger.Agent.ID, triggerCommentID)
 		}
 	}
-	return nil
+	if err != nil {
+		logCommentEnqueueFailure("enqueue comment task failed", err,
+			"issue_id", uuidToString(issue.ID), "agent_id", uuidToString(trigger.Agent.ID), "source", trigger.Source)
+	}
+	return task.ID, err
 }
 
 // computeCommentAgentTriggers resolves which agents a comment triggers (deduped
@@ -3219,6 +3210,9 @@ func (h *Handler) routeFirstExplicitRootMentionOwner(ctx context.Context, issue 
 				return commentAgentTrigger{}, true, false
 			}
 			trigger, ok := h.routeConversationContinuationToAgent(ctx, issue, agentID, pgtype.UUID{}, memberID, opts)
+			if ok {
+				trigger.Squad = h.assignedSquadLedBy(ctx, issue, agentID)
+			}
 			return trigger, true, ok
 		case "squad":
 			squadID, err := util.ParseUUID(mention.ID)
@@ -3311,7 +3305,7 @@ func (h *Handler) assignedSquadLedBy(ctx context.Context, issue db.Issue, agentI
 		ID:          issue.AssigneeID,
 		WorkspaceID: issue.WorkspaceID,
 	})
-	if err != nil || squad.LeaderID != agentID {
+	if err != nil || squad.ArchivedAt.Valid || squad.LeaderID != agentID {
 		return nil
 	}
 	return &squad

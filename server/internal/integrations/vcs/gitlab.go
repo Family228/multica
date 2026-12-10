@@ -16,11 +16,11 @@ import (
 )
 
 // gitlabProvider implements Provider for GitLab, which differs from
-// Forgejo/Gitea on every axis: /api/v4 with a PRIVATE-TOKEN header, webhooks
-// authenticated by a plaintext X-Gitlab-Token compare (no HMAC), an
-// X-Gitlab-Event header, "merge request" terminology, and pipeline events for
-// CI. The normalized PullRequestEvent/CIStatusEvent hide all of that from the
-// handler.
+// Forgejo/Gitea on every axis: /api/v4 (falling back to /api/v3 on instances
+// that predate GitLab 9) with a PRIVATE-TOKEN header, webhooks authenticated
+// by a plaintext X-Gitlab-Token compare (no HMAC), an X-Gitlab-Event header,
+// "merge request" terminology, and pipeline events for CI. The normalized
+// PullRequestEvent/CIStatusEvent hide all of that from the handler.
 type gitlabProvider struct{}
 
 func init() { register(gitlabProvider{}) }
@@ -211,8 +211,40 @@ func normalizeGitLabPipelineState(s string) string {
 	}
 }
 
+// gitlabUserEndpoints probes v4 first. Older GitLab instances that only
+// support v3 may redirect an unknown v4 path to their login page.
+var gitlabUserEndpoints = []string{"/api/v4/user", "/api/v3/user"}
+
+// errGitLabEndpointMissing indicates that the server does not expose this API version.
+var errGitLabEndpointMissing = errors.New("gitlab: api endpoint missing")
+
+// gitlabProbeClient leaves redirects visible so a login page cannot be mistaken
+// for a successful API response.
+var gitlabProbeClient = &http.Client{
+	Timeout: 15 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 func (gitlabProvider) ValidateToken(ctx context.Context, instanceURL, token string) (Account, error) {
-	endpoint := NormalizeInstanceURL(instanceURL) + "/api/v4/user"
+	base := NormalizeInstanceURL(instanceURL)
+	var lastErr error
+	for _, path := range gitlabUserEndpoints {
+		account, err := fetchGitLabUser(ctx, base+path, token)
+		if err == nil {
+			return account, nil
+		}
+		// Retry only when the endpoint is missing. Preserve auth and transport errors.
+		if !errors.Is(err, errGitLabEndpointMissing) {
+			return Account{}, err
+		}
+		lastErr = err
+	}
+	return Account{}, lastErr
+}
+
+func fetchGitLabUser(ctx context.Context, endpoint, token string) (Account, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return Account{}, fmt.Errorf("gitlab: build request: %w", err)
@@ -220,12 +252,15 @@ func (gitlabProvider) ValidateToken(ctx context.Context, instanceURL, token stri
 	req.Header.Set("PRIVATE-TOKEN", token)
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := httpClient.Do(req)
+	resp, err := gitlabProbeClient.Do(req)
 	if err != nil {
 		return Account{}, fmt.Errorf("gitlab: request: %w", err)
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 || resp.StatusCode == http.StatusNotFound {
+		return Account{}, errGitLabEndpointMissing
+	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return Account{}, ErrUnauthorized
 	}

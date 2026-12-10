@@ -1026,6 +1026,9 @@
     "status_completed": "Completada",
     "status_failed": "Fallida",
     "status_cancelled": "Cancelada",
+    "status_stopping": "Deteniendo",
+    "status_stop_unconfirmed": "Detención sin confirmar",
+    "status_stopped": "Detenida",
     "attribution": {
       "on_behalf_of": "En nombre de {{name}}",
       "someone": "alguien",

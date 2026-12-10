@@ -31,32 +31,10 @@ type StageKey =
   | "retrying"
   | "queued"
   | "waiting_local_directory"
+  | "waiting_remote_turn"
   | "starting_up"
   | "thinking"
   | "typing";
-
-type ToolKey =
-  | "running_command"
-  | "reading_files"
-  | "searching_code"
-  | "making_edits"
-  | "searching_web"
-  | "fallback";
-
-// Tool slug → translation key. Unknown tools fall back to "Working".
-const TOOL_KEY_BY_SLUG: Record<string, Exclude<ToolKey, "fallback">> = {
-  bash: "running_command",
-  exec: "running_command",
-  read: "reading_files",
-  glob: "reading_files",
-  grep: "searching_code",
-  write: "making_edits",
-  edit: "making_edits",
-  multi_edit: "making_edits",
-  multiedit: "making_edits",
-  web_search: "searching_web",
-  websearch: "searching_web",
-};
 
 // Pure stage decision returning translation keys. The hook below maps these
 // keys into localized labels — keeping the decision pure makes it easy to
@@ -67,7 +45,7 @@ export function pickStageKeys(
   availability: AgentAvailability | undefined,
 ): {
   stageKey: StageKey;
-  toolKey?: ToolKey;
+  toolName?: string;
   static?: boolean;
   needsWaitReason?: boolean;
 } {
@@ -99,6 +77,7 @@ export function pickStageKeys(
       needsWaitReason: true,
     };
   }
+  if (status === "waiting_remote_turn") return { stageKey: "waiting_remote_turn" };
   if (status === "queued") return { stageKey: "queued" };
   if (status === "dispatched") return { stageKey: "starting_up" };
 
@@ -116,11 +95,12 @@ export function pickStageKeys(
   if (latest.type === "thinking") return { stageKey: "thinking" };
   if (latest.type === "text") return { stageKey: "typing" };
   if (latest.type === "tool_use") {
-    const tool = (latest.tool ?? "").toLowerCase();
-    const toolKey = TOOL_KEY_BY_SLUG[tool] ?? "fallback";
-    // tool_use is technically still "thinking + tool" — surface the tool
-    // label in the toolKey channel; main stage label uses the tool one.
-    return { stageKey: "thinking", toolKey };
+    // Agents API exposes the provider's exact tool name. Rendering it keeps
+    // MCP and custom tools visible without maintaining a frontend allowlist.
+    const toolName = latest.tool?.trim();
+    return toolName
+      ? { stageKey: "thinking", toolName }
+      : { stageKey: "thinking" };
   }
   return { stageKey: "thinking" };
 }
@@ -131,7 +111,7 @@ export function effectiveTaskStatus(
 ): string | undefined {
   // A retry keeps the task's earlier stream history. Deferred is the newer,
   // server-authoritative state and must win over that stale running evidence.
-  if (status === "deferred") return status;
+  if (status === "deferred" || status === "waiting_remote_turn") return status;
   return taskMessages.length > 0 ? "running" : status;
 }
 
@@ -144,9 +124,10 @@ function useResolveStage(): (
   const { t } = useT("chat");
   return (status, taskMessages, availability, waitReason) => {
     const decision = pickStageKeys(status, taskMessages, availability);
-    if (decision.toolKey) {
+    if (decision.toolName) {
       return {
-        label: t(($) => $.status_pill.tools[decision.toolKey!]),
+        label: decision.toolName,
+        static: decision.static,
       };
     }
     // A parked task that names what it is parked on turns an unexplained wait

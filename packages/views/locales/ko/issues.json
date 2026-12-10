@@ -1010,6 +1010,9 @@
     "status_completed": "완료됨",
     "status_failed": "실패함",
     "status_cancelled": "취소됨",
+    "status_stopping": "중지 중",
+    "status_stop_unconfirmed": "중지 확인 안 됨",
+    "status_stopped": "중지됨",
     "attribution": {
       "on_behalf_of": "{{name}} 님을 대신하여",
       "someone": "어떤 멤버",

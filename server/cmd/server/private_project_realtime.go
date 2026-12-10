@@ -110,6 +110,7 @@ var workspaceVisibleTaskEvents = map[string]bool{
 	protocol.EventTaskCompleted:             true,
 	protocol.EventTaskFailed:                true,
 	protocol.EventTaskCancelled:             true,
+	protocol.EventTaskStopChanged:           true,
 }
 
 func (a *dbPrivateProjectAudience) Audience(ctx context.Context, e events.Event) ([]string, bool, error) {
